@@ -1,38 +1,70 @@
 import { useEffect, useState } from "react";
+import { z } from "zod";
 import { TarjetaHeroe } from "./TarjetaHeroe";
+import { esObjeto, type EstadoCarga } from "../../../packages/dominio/estado";
 import type { Heroe } from "../../../packages/dominio/tipos";
 
+const esquemaHeroe = z.object({
+  id: z.union([z.number(), z.string()]),
+  nombre: z.string().min(1),
+  rol: z.string().min(1),
+  coste: z.number().finite().nonnegative(),
+  fuerza: z.number().finite(),
+  inteligencia: z.number().finite(),
+  velocidad: z.number().finite(),
+});
+
+const esquemaCatalogo = z.object({
+  heroes: z.array(esquemaHeroe),
+});
+
+function parsearHeroes(raw: unknown): Heroe[] {
+  if (!esObjeto(raw)) {
+    throw new Error("Respuesta del catálogo inválida: no es un objeto");
+  }
+  const resultado = esquemaCatalogo.safeParse(raw);
+  if (!resultado.success) {
+    const detalle = resultado.error.issues[0]?.message ?? "Estructura inválida";
+    throw new Error(`Catálogo inválido: ${detalle}`);
+  }
+  return raw.heroes as Heroe[];
+}
+
 export function App() {
-  const [heroes, setHeroes] = useState<Heroe[]>([]);
+  const [estadoCarga, setEstadoCarga] = useState<EstadoCarga<Heroe[]>>({
+    estado: "cargando",
+  });
   const [equipo, setEquipo] = useState<Heroe[]>([]);
   const [aviso, setAviso] = useState("");
-  const [error, setError] = useState("");
-  const [cargando, setCargando] = useState(true);
   const [intento, setIntento] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    setCargando(true);
-    setError("");
+    setEstadoCarga({ estado: "cargando" });
+    setAviso("");
+
     fetch(
       (import.meta.env.VITE_API_URL || "https://frontend-ucaldas-yanethm.fly.dev/api/nexo/v1") +
         "/catalogo",
       { signal: controller.signal }
     )
       .then((r) => {
-        if (!r.ok) throw new Error("No pudimos cargar los héroes");
+        if (!r.ok) {
+          throw new Error("No pudimos cargar los héroes");
+        }
         return r.json();
       })
-      .then((datos) => {
-        if (!Array.isArray(datos.heroes)) throw new Error("Catálogo inválido");
-        setHeroes(datos.heroes);
+      .then((datos: unknown) => {
+        const heroesValidados = parsearHeroes(datos);
+        setEstadoCarga({ estado: "listo", datos: heroesValidados });
       })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(String(e));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCargando(false);
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted) {
+          const mensaje = e instanceof Error ? e.message : String(e);
+          setEstadoCarga({ estado: "error", mensaje });
+        }
       });
+
     return () => controller.abort();
   }, [intento]);
 
@@ -78,20 +110,20 @@ export function App() {
         )}
       </section>
 
-      {cargando ? (
+      {estadoCarga.estado === "cargando" ? (
         <p role="status">Buscando héroes…</p>
-      ) : error ? (
+      ) : estadoCarga.estado === "error" ? (
         <div role="alert">
-          <p>{error}</p>
+          <p>{estadoCarga.mensaje}</p>
           <button type="button" onClick={() => setIntento((n) => n + 1)}>
             Reintentar
           </button>
         </div>
       ) : (
         <>
-          <h2>{heroes.length} héroes disponibles</h2>
+          <h2>{estadoCarga.datos.length} héroes disponibles</h2>
           <div className="catalogo">
-            {heroes.map((heroe) => (
+            {estadoCarga.datos.map((heroe) => (
               <TarjetaHeroe
                 key={heroe.id}
                 heroe={heroe}
